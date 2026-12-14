@@ -65,4 +65,4 @@ And the maintainer already knew my pr. On 2026-11-13 they suggested me "You coul
 
 In the CHANGELOG of 3.1.1, other lines have "by @..." but this one is just "- Enhance HTML safety and formatting in email handling", without any credit.
 
-The full text of the advisory and comments is here: [advisory-GHSA-x3xq-jjw6-6x42.txt](/django-crm/advisory-GHSA-x3xq-jjw6-6x42.txt)
+The full text of the advisory and comments is here: [GHSA-x3xq-jjw6-6x42](/django-crm/advisory/) ([plain text](/django-crm/advisory-GHSA-x3xq-jjw6-6x42.txt))

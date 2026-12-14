@@ -1,0 +1,233 @@
+---
+// The advisory text and comments, read from the plain-text copy in public/
+// and shown as a page. Every piece of text is printed with {...}, which
+// escapes it: the HTML and script examples in the advisory stay text.
+import fs from "node:fs";
+import Layout from "@/layouts/Layout.astro";
+import Header from "@/components/Header.astro";
+import Main from "@/components/Main.astro";
+import Footer from "@/components/Footer.astro";
+import config from "@/config";
+
+const RAW_PATH = "/django-crm/advisory-GHSA-x3xq-jjw6-6x42.txt";
+const text = fs
+  .readFileSync(`public${RAW_PATH}`, "utf8")
+  .replace(/\r\n/g, "\n");
+
+type Block =
+  | { kind: "p"; text: string }
+  | { kind: "h"; text: string }
+  | { kind: "quote"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "event"; text: string };
+
+const HEADINGS = new Set([
+  "Description",
+  "Summary",
+  "Details",
+  "Proof of concept",
+  "Impact",
+]);
+
+function toBlocks(body: string): Block[] {
+  const blocks: Block[] = [];
+  const lines = body.split("\n");
+  let buf: string[] = [];
+  const flush = () => {
+    const t = buf.join("\n").trim();
+    if (t) {
+      if (HEADINGS.has(t)) blocks.push({ kind: "h", text: t });
+      else if (t.split("\n").every(l => l.startsWith("> ")))
+        blocks.push({
+          kind: "quote",
+          text: t
+            .split("\n")
+            .map(l => l.slice(2))
+            .join("\n"),
+        });
+      else blocks.push({ kind: "p", text: t });
+    }
+    buf = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      flush();
+      const code: string[] = [];
+      for (i++; i < lines.length && !lines[i].startsWith("```"); i++)
+        code.push(lines[i]);
+      blocks.push({ kind: "code", text: code.join("\n") });
+    } else if (/^@\S+ \S+ (?!.*commented)/.test(line)) {
+      flush();
+      blocks.push({ kind: "event", text: line.replace(/^@\S+ /, "") });
+    } else if (line.trim() === "") {
+      flush();
+    } else {
+      buf.push(line);
+    }
+  }
+  flush();
+  return blocks;
+}
+
+type Comment = {
+  author: string;
+  role: string;
+  when: string;
+  events: Block[];
+  blocks: Block[];
+};
+
+const sections = text.split(/\n---\n/);
+const intro = sections[0].split("\n").slice(2).join("\n").trim();
+// The advisory's header, as GitHub laid it out, comes before "Description".
+const [headPart, ...bodyParts] = sections[1].split(/\nDescription\n/);
+const head = headPart
+  .split("\n")
+  .map(l => l.trim())
+  .filter(Boolean);
+const after = (label: string) => head[head.indexOf(label) + 1] ?? "";
+const statusLine = head.find(l => l.includes("opened GHSA")) ?? "";
+const [status, severity] = statusLine.split(/\t+/);
+const advisoryTitle = head[0];
+const aiNote = head.find(l => l.includes("AI assistance")) ?? "";
+const pkgStart = head.indexOf("Package") + 1;
+const pkg = head
+  .slice(pkgStart, head.indexOf("Affected versions"))
+  .join(" ")
+  .replace(/\(\s+/, "(")
+  .replace(/\s+\)/, ")");
+const meta: [string, string][] = [
+  ["Status", status ?? ""],
+  ["Severity", severity ?? ""],
+  ["Package", pkg],
+  ["Affected versions", after("Affected versions")],
+  ["Patched versions", `${after("Patched versions")} (when copied)`],
+  ["Opened", statusLine.replace(/^.*opened GHSA-\S+ /, "")],
+];
+const advisory = toBlocks(bodyParts.join("\nDescription\n"));
+
+const comments: Comment[] = sections.slice(2).map(section => {
+  const all = toBlocks(section);
+  const events = all.filter(b => b.kind === "event");
+  const rest = all.filter(b => b.kind !== "event");
+  const head = rest[0]?.text ?? "";
+  const m = head.match(/^@(\S+) \(([^)]+)\) commented (.+)$/);
+  return m
+    ? {
+        author: m[1],
+        role: m[2],
+        when: m[3],
+        events,
+        blocks: rest.slice(1),
+      }
+    : { author: "", role: "", when: "", events, blocks: rest };
+});
+
+const title = "GHSA-x3xq-jjw6-6x42: advisory text and comments";
+---
+
+<Layout
+  title={`${title} | ${config.site.title}`}
+  description="The django-crm security advisory GHSA-x3xq-jjw6-6x42 and all of its comments, as copied from GitHub."
+>
+  <Header />
+  <Main
+    pageTitle={title}
+    pageDesc="DjangoCRM/django-crm"
+  >
+    <p class="text-muted-foreground mb-2 text-sm">
+      {intro}
+    </p>
+    <p class="mb-8 text-sm">
+      <a class="text-accent underline" href="/posts/django-crm/"
+        >Back to the write-up</a
+      >
+      ·
+      <a class="text-accent underline" href={RAW_PATH}>Plain text</a>
+    </p>
+
+    <section class="border-border rounded-lg border p-4 sm:p-6">
+      <h2 class="mb-1 text-xl font-semibold">{advisoryTitle}</h2>
+      <p class="text-muted-foreground mb-4 text-sm">{aiNote}</p>
+      <dl class="mb-6 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        {
+          meta.map(([k, v]) => (
+            <>
+              <dt class="text-muted-foreground">{k}</dt>
+              <dd>{v}</dd>
+            </>
+          ))
+        }
+      </dl>
+      {
+        advisory.map(b =>
+          b.kind === "h" ? (
+            <h3 class="text-accent mt-6 mb-2 text-lg font-semibold">
+              {b.text}
+            </h3>
+          ) : b.kind === "code" ? (
+            <pre class="bg-muted my-3 overflow-x-auto rounded p-3 text-sm">
+              <code>{b.text}</code>
+            </pre>
+          ) : b.kind === "event" ? (
+            <p class="text-muted-foreground text-sm">{b.text}</p>
+          ) : (
+            <p class="my-3 leading-relaxed whitespace-pre-wrap">{b.text}</p>
+          )
+        )
+      }
+    </section>
+
+    <h2 class="mt-10 mb-4 text-xl font-semibold">Comments</h2>
+    <ol class="space-y-5">
+      {
+        comments.map(c => (
+          <li>
+            {c.events.map(e => (
+              <p class="text-muted-foreground mb-2 text-sm italic">
+                {e.text}
+              </p>
+            ))}
+            <article
+              class:list={[
+                "rounded-lg border p-4",
+                c.role === "Owner"
+                  ? "border-accent/50"
+                  : "border-border",
+              ]}
+            >
+              <header class="border-border mb-3 flex flex-wrap items-baseline gap-x-2 border-b pb-2 text-sm">
+                <span class="font-semibold">@{c.author}</span>
+                <span class="border-border rounded border px-1.5 text-xs">
+                  {c.role === "Author" ? "Reporter (me)" : "Maintainer"}
+                </span>
+                <span class="text-muted-foreground">{c.when}</span>
+              </header>
+              {c.blocks.map(b =>
+                b.kind === "quote" ? (
+                  <blockquote class="border-border text-muted-foreground my-2 border-s-4 ps-3 whitespace-pre-wrap italic">
+                    {b.text}
+                  </blockquote>
+                ) : b.kind === "code" ? (
+                  <pre class="bg-muted my-3 overflow-x-auto rounded p-3 text-sm">
+                    <code>{b.text}</code>
+                  </pre>
+                ) : (
+                  <p class="my-2 leading-relaxed whitespace-pre-wrap">
+                    {b.text}
+                  </p>
+                )
+              )}
+            </article>
+          </li>
+        ))
+      }
+    </ol>
+    <p class="text-muted-foreground mt-8 text-sm">
+      Dates like "last month" and "3 weeks ago" are as GitHub showed them when
+      this was copied.
+    </p>
+  </Main>
+  <Footer />
+</Layout>
