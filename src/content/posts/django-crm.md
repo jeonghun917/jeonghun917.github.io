@@ -9,7 +9,7 @@ description: "Stored XSS on django-crm. The maintainer closed my advisory, and t
 ---
 
 ## Background
-readfirst's engine found a security issue and I reported it as a security advisory on 2026-11-08 with a patch pr. Then the maintainer reacted with interesting answers, seeming they didn't make sure their code and I strived to make sure they caught wrong understandings. But unfortuneatly tried to conceal it that the issue covered with functional improvements. I declined suggestion and they arbitrarily closed the advisory and patched silently on the next commit(6fd4710, 2026-11-21).
+readfirst’s engine found a security issue and I reported it as a security advisory on 2026-11-08 with a patch pr. Then the maintainer reacted with interesting answers, as if they hadn't checked their own code and I strived to make sure they caught wrong understandings. But unfortunately, they tried to cover it up as functional improvements. I declined suggestion and they arbitrarily closed the advisory and patched silently on the next commit(6fd4710, 2026-11-21).
 
 ## Specifics of The Issue
 
