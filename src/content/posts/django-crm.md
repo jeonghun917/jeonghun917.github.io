@@ -1,9 +1,12 @@
 ---
-layout: default
 title: 'Security issues was patched silently with the saying, "I cannot accept it, as it will be made public."'
+slug: django-crm
+pubDatetime: 2026-12-14T15:58:10Z
+tags:
+  - security
+  - django-crm
+description: "Stored XSS on django-crm. The maintainer closed my advisory, and the same fix landed on main a week later without advisory or credit."
 ---
-{% raw %}
-# Security issues was patched silently with the saying, "I cannot accept it, as it will be made public."
 
 ## Background
 readfirst's engine found a security issue and I reported it as a security advisory on 2026-11-08 with a patch pr. Then the maintainer reacted with interesting answers, seeming they didn't make sure their code and I strived to make sure they caught wrong understandings. But unfortuneatly tried to conceal it that the issue covered with functional improvements. I declined suggestion and they arbitrarily closed the advisory and patched silently on the next commit(6fd4710, 2026-11-21).
@@ -42,8 +45,8 @@ After they closed advisory arbitrarily on 2026-11-14, exactly same 3 changes was
 ## Comparison
 
 You can see both diffs by yourself.
-- my pr on the advisory's private fork: [fork-pr-1.diff](django-crm/fork-pr-1.diff)
-- the commit on their main: [main-6fd4710.diff](django-crm/main-6fd4710.diff)
+- my pr on the advisory's private fork: [fork-pr-1.diff](/django-crm/fork-pr-1.diff)
+- the commit on their main: [main-6fd4710.diff](/django-crm/main-6fd4710.diff)
 
 Both diffs are starting from same file versions of commit 4118388(email.html `452c4d2`, import_emails.py `a01262c`, view_original_email.py `8dbd0ec`), and below lines are same in both of them.
 
@@ -54,7 +57,7 @@ Both diffs are starting from same file versions of commit 4118388(email.html `45
 | crm/views/view_original_email.py | `linebreaks(body)` → `linebreaks(body, autoescape=True)` |
 | crm/views/view_original_email.py | `context['body'] = mark_safe(body)` → `context['body'] = body` |
 | crm/views/view_original_email.py | `from django.utils.safestring import mark_safe` removed |
-| crm/templates/crm/email.html | `{{ body }}` → <code>&lt;iframe sandbox ... srcdoc="...{{ body&#124;force_escape }}..."&gt;</code> |
+| crm/templates/crm/email.html | `{{ body }}` → `<iframe sandbox ... srcdoc="...{{ body\|force_escape }}...">` |
 
 Their commit has some more things, CSP meta tag and `referrerpolicy` on the iframe and same `autoescape=True` in other 2 files, but there is no test in it.
 
@@ -62,5 +65,4 @@ And the maintainer already knew my pr. On 2026-11-13 they suggested me "You coul
 
 In the CHANGELOG of 3.1.1, other lines have "by @..." but this one is just "- Enhance HTML safety and formatting in email handling", without any credit.
 
-The full text of the advisory and comments is here: [advisory-GHSA-x3xq-jjw6-6x42.txt](django-crm/advisory-GHSA-x3xq-jjw6-6x42.txt)
-{% endraw %}
+The full text of the advisory and comments is here: [advisory-GHSA-x3xq-jjw6-6x42.txt](/django-crm/advisory-GHSA-x3xq-jjw6-6x42.txt)

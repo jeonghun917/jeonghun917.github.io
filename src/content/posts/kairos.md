@@ -1,9 +1,12 @@
 ---
-layout: default
 title: Two bugs in Kairos, and the one idea behind both
+slug: kairos
+pubDatetime: 2026-11-23T07:59:37Z
+tags:
+  - readfirst
+  - kairos
+description: "A readfirst review found two bugs in the Kairos fraud engine. The team fixed all ten reported bugs the day they landed."
 ---
-
-# Two bugs in Kairos, and the one idea behind both
 
 Kairos is an open source fraud and risk decision engine.
 
