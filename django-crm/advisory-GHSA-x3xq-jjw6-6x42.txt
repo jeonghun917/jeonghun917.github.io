@@ -1,0 +1,182 @@
+# GHSA-x3xq-jjw6-6x42 (DjangoCRM/django-crm): advisory text and comments
+
+Copied from the GitHub security advisory page. Some HTML tags inside inline code were lost when copying (for example the <a> in the mark_safe line and the <p> in the linebreaks output).
+
+---
+
+Stored XSS: inbound email HTML runs as the staff user in "view original email"
+ This report was submitted with AI assistance
+
+ Closed	Critical	jeonghun917 opened GHSA-x3xq-jjw6-6x42 on Nov 8 · 9 comments
+Package
+ django-crm-admin (
+pip
+)
+Affected versions
+<= 3.1.0
+Patched versions
+None
+jeonghun917 opened on Nov 8 • 
+Description
+Summary
+Stored XSS: an inbound email's HTML body is rendered with mark_safe in the staff "view original email" page (crm/views/view_original_email.py, get_context), so script written by whoever sent the email runs in the CRM as the staff member who opens it. No account is needed, only an email to a mailbox the CRM reads. When an administrator opens it, the script can use the admin forms on the same origin (for example add a staff account), which outlasts the email. CVSS 6.1 for a limited user, 9.3 for an administrator. Two more paths need no HTML body at all: plain-text emails, which the same page turns into HTML without escaping, and the email subject in the list of emails to import, which runs as soon as that list is opened (see Details).
+
+Details
+crm/views/view_original_email.py at 4118388, get_context(): the body is taken from the message (msg.get_body(preferencelist=('html', 'plain'))) and passed as context['body'] = mark_safe(body) (line 103); crm/templates/crm/email.html prints it with {{ body }}. mark_safe turns Django's auto-escaping off, and nothing cleans the HTML first. The page is served from the CRM's own origin (no iframe, no sandbox), and the project's settings set no Content-Security-Policy. The subject, sender and other headers on the same page are escaped as they should be; only the body is not.
+
+The view is reached through crm/urls.py (staff_member_required(view_original_email)), and the Django admin is mounted on the same site (webcrm/urls.py, SECRET_ADMIN_PREFIX). The session cookie stays HttpOnly (Django default), but the CSRF cookie is readable by script (Django default), so script in this page can submit the CRM's and the admin's own forms as the user.
+
+Plain-text emails take the same path without any HTML in them: get_context() turns a text/plain body into HTML with linebreaks(body) (line 68) without autoescape=True, so markup typed into a plain-text email becomes live markup on the page. A plain-text body has no HTML for a mail provider to clean, so this does not depend on the provider.
+
+A second place: the subject line in the import list. crm/utils/import_emails.py at 4118388, get_email_headers_page(): the decoded Subject header of each email in the inbox is put into a link with mark_safe(f'{subject}') (lines 197-199), and common/templates/common/select_emails.html:57 prints it. Markup in a subject runs as soon as a staff member opens the list of emails to import, before any email is opened. This holds for a plain header and for an RFC 2047 encoded subject. Reproduced locally the same way (Django 6.0.8, the project's own code and template, Chromium). Same reach as the body: the CRM origin, with the session of the staff member who opens the list.
+
+Fix: do not mark untrusted email content safe. For the body, either clean it with an allowlist sanitizer (for example nh3) before mark_safe, or show it in an <iframe sandbox srcdoc="..."> without allow-scripts and allow-same-origin, so its script cannot run in the CRM's origin; escape plain text before linebreaks(). For the subject, build the link with format_html() instead of an f-string inside mark_safe. A Content-Security-Policy that blocks inline script is a good second line. A fix for all three, with tests, is in the pull request in this advisory's temporary private fork.
+
+Timing: we will not publish anything about this before it is fixed, and not before 2027-02-06 (90 days) either way. Happy to check a fix.
+
+Found with readfirst (https://github.com/jeonghun917/readfirst), which flagged the mark_safe on email content; checked and reproduced by hand.
+
+Proof of concept
+Reproduced locally with Django 6.0.8 and the project's own get_context() and crm/templates/crm/email.html at 4118388. Nothing was sent to any deployment.
+
+A harmless check in the style of tests/crm/views/test_get_email_body.py: an HTML email whose body carries an inert marker script element is passed through get_context() and the page template. The marker reaches the page unescaped, while the same marker in the subject is escaped.
+
+```python
+from email import message_from_bytes, policy
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase
+from crm.views.view_original_email import get_context
+
+MARKER = '<script>/* readfirst-poc */</script>'
+RAW = (
+    b'From: outside@example.net\r\n'
+    b'To: sales@example.com\r\n'
+    b'Subject: ' + MARKER.encode() + b'\r\n'
+    b'MIME-Version: 1.0\r\n'
+    b'Content-Type: text/html; charset=utf-8\r\n\r\n'
+    b'<p>Hello</p>' + MARKER.encode() + b'\r\n'
+)
+
+class TestOriginalEmailBodyIsEscaped(SimpleTestCase):
+    def test_body_html_is_not_rendered_as_is(self):
+        context, err = get_context(message_from_bytes(RAW, policy=policy.default))
+        html = render_to_string('crm/email.html', context)
+        self.assertEqual('', err)
+        self.assertIn('&lt;script&gt;/* readfirst-poc */&lt;/script&gt;', html)  # subject: escaped
+        self.assertNotIn(MARKER, html)  # body: fails today, the marker is in the page as it is
+```
+
+Run: python manage.py test --keepdb. Today the last assertion fails: the body's script element is in the page unescaped.
+
+Impact
+Stored cross-site scripting (CWE-79) reachable by anyone who can send an email to a mailbox the CRM reads; no account and no access to the CRM are needed.
+
+Who is impacted: every staff user who opens the original of an incoming email, which is ordinary work. The email stays in the mailbox, so it runs again for each later viewer. With the subject path, every staff user who opens the list of emails to import.
+What the script can do: it runs in the CRM's origin with the viewer's session and can load the pages they can see (deals, contacts, other emails) and submit forms as them.
+If an administrator opens it: the Django admin is on the same origin, so the script can do what the admin forms allow, such as adding a staff account or changing a role. That keeps working after the email is deleted.
+Quiet: the page still shows the email normally.
+It is not self-XSS (the HTML comes from an outside sender), the click is not a lure, and the page being staff-only does not help, because the attacker only needs the mailbox. In short: one email runs script in the CRM as whoever opens it; for an administrator that reaches the whole CRM and outlasts the email.
+
+Comments can only be seen by collaborators and will remain private when the advisory is published.
+@jeonghun917 jeonghun917 added themselves as a collaborator on Nov 8
+@jeonghun917 jeonghun917 was credited as a reporter on Nov 8
+@jeonghun917 jeonghun917 accepted credit on Nov 8
+@jeonghun917 jeonghun917 was credited as a reporter finder on Nov 8
+@jeonghun917 jeonghun917 created the temporary private fork DjangoCRM/django-crm-ghsa-x3xq-jjw6-6x42 on Nov 8
+
+---
+
+@jeonghun917 (Author) commented on Nov 8
+
+One more path with the same root cause: plain-text emails are affected too. In get_context(), a text/plain body goes through linebreaks(body), which does not escape by default (autoescape=False), so script in a plain-text email reaches the page unescaped as well. Checked with Django 6.0.8: linebreaks('<script>x</script>') returns '
+
+<script>x</script>
+
+'.
+A fix covering both paths is in the advisory's private fork: the body is shown in a sandboxed iframe (srcdoc, no scripts, no same origin) instead of being marked safe, plain text is escaped before its line breaks are added, and tests/crm/views/test_original_email_is_sandboxed.py covers both. Happy to adjust it to your conventions.
+
+---
+
+@DjangoCRM (Owner) commented on Nov 9
+
+Thanks for your effort.
+I'm not sure if this is possible in real-world scenarios, as emails are always sanitized by mail providers. But I'd be happy if you submitted a PR with a simple solution.
+
+---
+
+@jeonghun917 (Author) commented on Nov 10
+
+Thanks for looking at it.
+
+On mail providers: the "view original email" page does not show what a provider's webmail shows. view_original_email() fetches the message itself over IMAP, crmimap.uid_fetch(uid, '(BODY[])') (crm/views/view_original_email.py:35), which is the whole stored message as raw MIME, and get_context() passes the body to the template with mark_safe (line 103). Webmail cleans HTML when it draws a message in its own page; that does not apply to what an IMAP client downloads, and nothing in the CRM cleans it.
+
+Two of the paths do not involve email HTML at all:
+
+Plain-text emails. A plain-text body has no HTML for anyone to clean, but get_context() turns it into HTML with linebreaks(body) without autoescape=True (line 68), so markup typed into a plain-text email becomes live markup on the page.
+The subject line, in the import list. get_email_headers_page() puts the decoded Subject header into a link with mark_safe and an f-string (crm/utils/import_emails.py:197), and common/templates/common/select_emails.html:57 prints it. Here the markup runs as soon as a staff member opens the list of emails to import, before any email is opened. I have added this to the advisory description.
+I checked all three (HTML body, plain-text body, subject) locally with Django 6.0.8 and your own code and templates, in Chromium; script ran in each. Nothing was sent to any deployment.
+
+The fix is in the pull request in this advisory's temporary private fork, now with the subject fix added:
+
+The body: the template shows it in <iframe sandbox srcdoc="{{ body|force_escape }}"> (no allow-scripts, so nothing in the email runs), mark_safe is removed, and plain text is escaped before linebreaks.
+The subject: the link is built with format_html('<a href="#" onClick="{}">{}</a>', onclick, subject); the popup still opens as before.
+Each has a test in your test style, and each test fails without its fix. Your full test suite passes with both fixes (397 tests, run locally on SQLite). If you want the body change smaller, the template line alone stops both body paths, but it does not touch the subject, so please merge the subject fix with it.
+
+Please keep this in the private fork rather than a public pull request, so the issue is not disclosed before a release. The timeline is the one in the original report: nothing will be published before a fixed release, and not before 2027-02-06.
+
+On the CVE: GitHub assigns one when you request it from this advisory, which is the simplest route. If there is no plan for a fix by 2026-11-16, I will request a CVE ID from MITRE myself, with this advisory as the reference. That does not change the disclosure date.
+
+---
+
+@jeonghun917 (Author) commented on Nov 10
+
+> Thanks for your effort. I'm not sure if this is possible in real-world scenarios, as emails are always sanitized by mail providers. But I'd be happy if you submitted a PR with a simple solution.
+
+I think there might be a slight misunderstanding regarding the premise of this security matter. I have added some further details to clarify, so could you please review them and confirm? Thanks!
+
+---
+
+@DjangoCRM (Owner) commented on Nov 13
+
+> I think there might be a slight misunderstanding regarding the premise of this security matter.
+
+I think so.
+As I've mentioned before, this isn't possible in a real-world scenario. Email providers either block emails containing scripts or strip the scripts out of them.
+Therefore, if I were to accept such a report, it would alarm many users and create a distorted impression of the project. I hope for your understanding.
+I think it would be acceptable to describe your PR (without linking to the report) as an additional security improvement. You could use the title "Show the original email in a sandboxed frame" and omit the specific details.
+What do you think?
+
+---
+
+@jeonghun917 (Author) commented on Nov 14
+
+Thanks for the reply. I understand you would rather not alarm users, and I have kept this private.
+
+Filtering by mail providers does not cover what I reported: the Subject header in the import list (crm/utils/import_emails.py:197-199), plain-text bodies through linebreaks() without autoescape=True, and the raw message the page fetches over IMAP itself (view_original_email.py:35). All three ran script in a browser in my reproduction, and the fixes with tests are in this advisory's private fork.
+
+As I said on 9 November, if there is no plan to fix it through the advisory by 16 November, I will request a CVE ID from MITRE. GitHub assigns one only when a maintainer requests it from the advisory, so you can still do that yourself before then, and I would prefer that. A CVE ID publishes nothing by itself; I will not publish anything before the fix is out, and not before 6 February 2027 in any case.
+
+The fix is ready whenever you want to merge it.
+
+---
+
+@DjangoCRM DjangoCRM closed this last month
+
+@DjangoCRM (Owner) commented last month
+
+You haven't demonstrated that this is feasible in a real-world scenario. Therefore, I cannot accept it, as it will be made public.
+I offered to accept your PR, but you didn't make the requested changes.
+As I mentioned before, the code will be modified one way or another.
+Thanks for your time. Let me know if you change your mind.
+
+---
+
+@jeonghun917 (Author) commented 3 weeks ago
+
+You closed this advisory on 14 November as not a real-world issue, and on 21 November the same fix as in this advisory's private fork landed on main (6fd4710), without the advisory, a release or public credit, while another security fix (99126c6) went through the advisory process on 17 November. The fix is public, so the flaw can be read from the diff, and users on PyPI 3.1.0 still have no release to upgrade to. Since you have ended the coordinated process, I am no longer bound by the date I offered in it. I will publish my write-up on 29 November 2026, with the timeline, the text of this advisory and its comments, including yours, and the diff. If you publish the advisory with a fixed release before then, I will link to it.
+
+---
+
+@DjangoCRM (Owner) commented 3 weeks ago
+
+Thank you for reminding us about the new release and for your attention to the project.

@@ -1,0 +1,188 @@
+diff --git a/crm/templates/crm/email.html b/crm/templates/crm/email.html
+index 452c4d2..9a3769b 100644
+--- a/crm/templates/crm/email.html
++++ b/crm/templates/crm/email.html
+@@ -22,7 +22,7 @@ <h3>{{ subject }}</h3>
+         <b>Subject:</b> {{ subject }}</p>
+ 	<hr><br>
+ 	<div>
+-	{{ body }}
++	<iframe sandbox title="{{ subject }}" srcdoc="{{ body|force_escape }}" style="width: 100%; min-height: 60vh; border: 0;"></iframe>
+ 	</div><br>
+ 	<hr>
+ 	{% if attachments %}
+@@ -35,4 +35,4 @@ <h4>{{ attachments|length }} {% translate 'Attachments' %}</h4>
+ 	{% endif %}
+ </div>
+ </body>
+-</html>
+\ No newline at end of file
++</html>
+diff --git a/crm/utils/import_emails.py b/crm/utils/import_emails.py
+index a01262c..0f4cc55 100644
+--- a/crm/utils/import_emails.py
++++ b/crm/utils/import_emails.py
+@@ -13,7 +13,7 @@
+ from django.core.paginator import Paginator
+ from django.utils import timezone
+ from django.utils.translation import gettext 
+-from django.utils.safestring import mark_safe
++from django.utils.html import format_html
+ from django.urls import reverse
+ 
+ from common.utils.helpers import popup_window
+@@ -194,8 +194,8 @@ def get_email_headers_page(ea: EmailAccount, page_num) -> tuple:
+                         url = reverse('view_original_email_uid', args=(ea.id, int(uid)))
+                         win_id = 'Window' + uid.decode()
+                         onclick = popup_window(url, win_id)
+-                        subject_str = mark_safe(
+-                            f'<a href="#" onClick="{onclick}">{subject}</a>'
++                        subject_str = format_html(
++                            '<a href="#" onClick="{}">{}</a>', onclick, subject
+                         )
+                         is_exists = CrmEmail.objects.filter(
+                             incoming=True,
+diff --git a/crm/views/view_original_email.py b/crm/views/view_original_email.py
+index 8dbd0ec..12f4d14 100644
+--- a/crm/views/view_original_email.py
++++ b/crm/views/view_original_email.py
+@@ -6,7 +6,6 @@
+ from email.message import Message
+ from typing import Optional
+ from django.core.handlers.wsgi import WSGIRequest
+-from django.utils.safestring import mark_safe
+ from django.utils.translation import gettext_lazy as _
+ from django.shortcuts import render
+ from django.template.defaultfilters import linebreaks
+@@ -65,7 +64,7 @@ def get_context(msg: Message):
+             body = body or simplest.get_content()
+             if simplest['content-type'] and simplest['content-type'].maintype == 'text':
+                 if simplest['content-type'].subtype == 'plain':
+-                    body = linebreaks(body)
++                    body = linebreaks(body, autoescape=True)
+ 
+         if msg.is_multipart():
+             for richest in msg.walk():
+@@ -100,7 +99,7 @@ def get_context(msg: Message):
+         context['to'] = msg['To']
+         context['cc'] = msg['CC']
+         context['subject'] = ensure_decoding(msg['Subject'])
+-        context['body'] = mark_safe(body)
++        context['body'] = body
+         context['attachments'] = attachments
+     except Exception as e:
+         err = e
+diff --git a/tests/crm/utils/test_import_list_subject_is_escaped.py b/tests/crm/utils/test_import_list_subject_is_escaped.py
+new file mode 100644
+index 0000000..fa0d149
+--- /dev/null
++++ b/tests/crm/utils/test_import_list_subject_is_escaped.py
+@@ -0,0 +1,50 @@
++from unittest.mock import MagicMock, patch
++
++from django.test import TestCase, override_settings, tag
++
++from crm.utils.import_emails import get_email_headers_page
++from massmail.models.email_account import EmailAccount
++
++# manage.py test tests.crm.utils.test_import_list_subject_is_escaped --keepdb
++
++MARKER = '<b>marker</b>'
++HEADER = (
++    b'From: outside@example.net\r\n'
++    b'To: sales@example.com\r\n'
++    b'Subject: Quote request ' + MARKER.encode() + b'\r\n'
++    b'Date: Mon, 9 Nov 2026 10:00:00 +0000\r\n\r\n'
++)
++
++
++def fake_crmimap():
++    crmimap = MagicMock()
++    crmimap.error = None
++    crmimap.search.return_value = ('OK', [b'7'], '')
++    crmimap.uid_fetch.return_value = (
++        'OK', [(b'1 (UID 7 BODY[HEADER] {%d}' % len(HEADER), HEADER), b')'], ''
++    )
++    return crmimap
++
++
++@tag('TestCase')
++@override_settings(TESTING=False)
++class TestImportListSubjectIsEscaped(TestCase):
++
++    def setUp(self):
++        print("Run Test Method:", self._testMethodName)
++        self.ea = EmailAccount.objects.create(
++            name='CRM Email Account',
++            email_host='smtp.example.com',
++            email_host_user='andrew@example.com',
++            email_host_password='password',
++            from_email='andrew@example.com',
++        )
++
++    def test_subject_from_the_email_is_escaped_in_the_link(self):
++        with patch('crm.utils.import_emails.get_crmimap', return_value=fake_crmimap()):
++            page, err = get_email_headers_page(self.ea, 0)
++        self.assertEqual('', err)
++        subject = str(page.object_list[0]['subject'])
++        self.assertNotIn(MARKER, subject)
++        self.assertIn('&lt;b&gt;marker&lt;/b&gt;', subject)
++        self.assertTrue(subject.startswith('<a href="#" onClick="'))
+diff --git a/tests/crm/views/test_original_email_is_sandboxed.py b/tests/crm/views/test_original_email_is_sandboxed.py
+new file mode 100644
+index 0000000..a996b7f
+--- /dev/null
++++ b/tests/crm/views/test_original_email_is_sandboxed.py
+@@ -0,0 +1,52 @@
++from email import message_from_bytes, policy
++from html import unescape
++
++from django.template.loader import render_to_string
++from django.test import SimpleTestCase, tag
++
++from crm.views.view_original_email import get_context
++
++# manage.py test tests.crm.views.test_original_email_is_sandboxed --keepdb
++
++MARKER = '<script>/* marker */</script>'
++RAW = (
++    b'From: outside@example.net\r\n'
++    b'To: sales@example.com\r\n'
++    b'Subject: Quote request\r\n'
++    b'MIME-Version: 1.0\r\n'
++    b'Content-Type: text/html; charset=utf-8\r\n\r\n'
++    b'<p>Hello</p>' + MARKER.encode() + b'\r\n'
++)
++
++
++@tag('TestCase')
++class TestOriginalEmailIsSandboxed(SimpleTestCase):
++
++    def setUp(self):
++        print("Run Test Method:", self._testMethodName)
++        context, err = get_context(message_from_bytes(RAW, policy=policy.default))
++        self.assertEqual('', err)
++        self.html = render_to_string('crm/email.html', context)
++
++    def test_email_html_is_not_in_the_page_as_is(self):
++        self.assertNotIn(MARKER, self.html)
++
++    def test_email_html_is_shown_in_a_sandboxed_frame(self):
++        self.assertIn('<iframe sandbox ', self.html)
++        srcdoc = self.html.split('srcdoc="', 1)[1].split('"', 1)[0]
++        self.assertIn('<p>Hello</p>', unescape(srcdoc))
++
++    def test_plain_text_email_is_shown_as_text(self):
++        raw = (
++            b'From: outside@example.net\r\n'
++            b'Subject: Quote request\r\n'
++            b'MIME-Version: 1.0\r\n'
++            b'Content-Type: text/plain; charset=utf-8\r\n\r\n'
++            b'Hello ' + MARKER.encode() + b'\r\n'
++        )
++        context, err = get_context(message_from_bytes(raw, policy=policy.default))
++        html = render_to_string('crm/email.html', context)
++        srcdoc = unescape(html.split('srcdoc="', 1)[1].split('"', 1)[0])
++        self.assertEqual('', err)
++        self.assertNotIn(MARKER, srcdoc)
++        self.assertIn('&lt;script&gt;', srcdoc)
