@@ -54,7 +54,7 @@ Both diffs are starting from same file versions of commit 4118388(email.html `45
 | crm/views/view_original_email.py | `linebreaks(body)` → `linebreaks(body, autoescape=True)` |
 | crm/views/view_original_email.py | `context['body'] = mark_safe(body)` → `context['body'] = body` |
 | crm/views/view_original_email.py | `from django.utils.safestring import mark_safe` removed |
-| crm/templates/crm/email.html | `{{ body }}` → `<iframe sandbox ... srcdoc="...{{ body\|force_escape }}...">` |
+| crm/templates/crm/email.html | `{{ body }}` → <code>&lt;iframe sandbox ... srcdoc="...{{ body&#124;force_escape }}..."&gt;</code> |
 
 Their commit has some more things, CSP meta tag and `referrerpolicy` on the iframe and same `autoescape=True` in other 2 files, but there is no test in it.
 
